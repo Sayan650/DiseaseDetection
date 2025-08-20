@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback } from "react";
 import {
   View,
   Text,
@@ -10,7 +10,8 @@ import {
   TouchableOpacity,
   Modal,
   Vibration,
-} from 'react-native';
+  PermissionsAndroid,
+} from "react-native";
 import {
   launchImageLibrary,
   launchCamera,
@@ -18,22 +19,22 @@ import {
   MediaType,
   ImageLibraryOptions,
   CameraOptions,
-  ImagePickerOptions,
-} from 'react-native-image-picker';
+} from "react-native-image-picker";
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
   withSpring,
   withTiming,
   runOnJS,
-} from 'react-native-reanimated';
-import { theme } from '../constants/theme';
-import { animations, springs } from '../constants/animations';
-import { Button } from './common/Button';
-import { Card } from './common/Card';
+} from "react-native-reanimated";
+import { theme } from "../constants/theme";
+import { animations, springs } from "../constants/animations";
+import { Button } from "./common/Button";
+import { Card } from "./common/Card";
 
-const { width: screenWidth } = Dimensions.get('window');
-const AnimatedTouchableOpacity = Animated.createAnimatedComponent(TouchableOpacity);
+const { width: screenWidth } = Dimensions.get("window");
+const AnimatedTouchableOpacity =
+  Animated.createAnimatedComponent(TouchableOpacity);
 
 export interface ImageData {
   uri: string;
@@ -47,205 +48,330 @@ export interface ImageData {
 export interface ImageUploaderProps {
   onImageSelected: (image: ImageData | null) => void;
   selectedImage?: ImageData | null;
-  maxFileSize?: number; // in bytes, default 5MB
+  /** in bytes */
+  maxFileSize?: number; // default 5MB
+  /** allowed MIME types */
   allowedTypes?: string[];
-  compressionQuality?: number; // 0-1, default 0.8
+  /** 0-1 */
+  compressionQuality?: number; // default 0.8
+  /** optional: hard cap for width/height downscale */
+  maxDimension?: number; // default 1024
   testID?: string;
 }
 
 export const ImageUploader: React.FC<ImageUploaderProps> = ({
   onImageSelected,
   selectedImage,
-  maxFileSize = 5 * 1024 * 1024, // 5MB
-  allowedTypes = ['image/jpeg', 'image/jpg', 'image/png'],
+  maxFileSize = 5 * 1024 * 1024,
+  allowedTypes = [
+    "image/jpeg",
+    "image/jpg",
+    "image/png",
+    "image/heic",
+    "image/heif",
+  ],
   compressionQuality = 0.8,
-  testID = 'image-uploader',
+  maxDimension = 1024,
+  testID = "image-uploader",
 }) => {
   const [isModalVisible, setIsModalVisible] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  
+
   const scale = useSharedValue(1);
   const opacity = useSharedValue(1);
 
-  const validateImage = useCallback((response: ImagePickerResponse): string | null => {
-    if (!response.assets || response.assets.length === 0) {
-      return 'No image selected';
-    }
-
-    const asset = response.assets[0];
-    
-    if (!asset.uri) {
-      return 'Invalid image file';
-    }
-
-    if (asset.fileSize && asset.fileSize > maxFileSize) {
-      const maxSizeMB = (maxFileSize / (1024 * 1024)).toFixed(1);
-      return `Image size must be less than ${maxSizeMB}MB`;
-    }
-
-    if (asset.type && !allowedTypes.includes(asset.type)) {
-      return `Only ${allowedTypes.join(', ')} files are supported`;
-    }
-
-    return null;
-  }, [maxFileSize, allowedTypes]);
-
-  const processImage = useCallback((response: ImagePickerResponse) => {
-    setIsLoading(true);
-    
+  /** ---------------- Permissions (Android) ---------------- */
+  const requestCameraPermission = useCallback(async (): Promise<boolean> => {
+    if (Platform.OS !== "android") return true;
     try {
-      const validationError = validateImage(response);
-      if (validationError) {
-        Alert.alert('Invalid Image', validationError);
-        setIsLoading(false);
-        return;
+      const granted = await PermissionsAndroid.request(
+        PermissionsAndroid.PERMISSIONS.CAMERA,
+        {
+          title: "Camera Permission",
+          message: "We need access to your camera to take a photo.",
+          buttonPositive: "OK",
+          buttonNegative: "Cancel",
+        },
+      );
+      return granted === PermissionsAndroid.RESULTS.GRANTED;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const requestGalleryPermission = useCallback(async (): Promise<boolean> => {
+    if (Platform.OS !== "android") return true;
+
+    // Android 13+ uses READ_MEDIA_IMAGES instead of READ_EXTERNAL_STORAGE
+    const permission =
+      (PermissionsAndroid as any).PERMISSIONS.READ_MEDIA_IMAGES ??
+      PermissionsAndroid.PERMISSIONS.READ_EXTERNAL_STORAGE;
+
+    try {
+      const granted = await PermissionsAndroid.request(permission, {
+        title: "Photos Permission",
+        message: "We need access to your photos to select an image.",
+        buttonPositive: "OK",
+        buttonNegative: "Cancel",
+      });
+      return granted === PermissionsAndroid.RESULTS.GRANTED;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  /** ---------------- Helpers ---------------- */
+  const getMimeFromFilename = (name?: string) => {
+    if (!name) return undefined;
+    const ext = name.split(".").pop()?.toLowerCase();
+    switch (ext) {
+      case "jpg":
+      case "jpeg":
+        return "image/jpeg";
+      case "png":
+        return "image/png";
+      case "heic":
+        return "image/heic";
+      case "heif":
+        return "image/heif";
+      default:
+        return undefined;
+    }
+  };
+
+  const validateImage = useCallback(
+    (response: ImagePickerResponse): string | null => {
+      if (!response.assets || response.assets.length === 0) {
+        return "No image selected.";
+      }
+      const asset = response.assets[0];
+
+      if (!asset.uri) {
+        return "Invalid image file.";
       }
 
-      const asset = response.assets![0];
-      
-      const imageData: ImageData = {
-        uri: asset.uri!,
-        type: asset.type || 'image/jpeg',
-        fileName: asset.fileName || `image_${Date.now()}.jpg`,
-        fileSize: asset.fileSize || 0,
-        width: asset.width || 0,
-        height: asset.height || 0,
-      };
+      const size = asset.fileSize ?? 0;
+      if (size && size > maxFileSize) {
+        const maxSizeMB = (maxFileSize / (1024 * 1024)).toFixed(1);
+        return `Image size must be less than ${maxSizeMB} MB.`;
+      }
 
-      onImageSelected(imageData);
-    } catch (error) {
-      console.error('Error processing image:', error);
-      Alert.alert('Error', 'Failed to process the selected image');
-    } finally {
-      setIsLoading(false);
+      const mime = asset.type ?? getMimeFromFilename(asset.fileName);
+      if (mime && !allowedTypes.includes(mime)) {
+        return `Unsupported file type. Allowed: ${allowedTypes.join(", ")}`;
+      }
+
+      return null;
+    },
+    [maxFileSize, allowedTypes],
+  );
+
+  const ensureDimensions = useCallback(
+    async (uri: string, width?: number, height?: number) => {
+      // If RN provided dimensions are missing, probe via Image.getSize
+      if (width && height) return { width, height };
+      return new Promise<{ width: number; height: number }>((resolve) => {
+        Image.getSize(
+          uri,
+          (w, h) => resolve({ width: w, height: h }),
+          () => resolve({ width: 0, height: 0 }),
+        );
+      });
+    },
+    [],
+  );
+
+  const processImage = useCallback(
+    async (response: ImagePickerResponse) => {
+      setIsLoading(true);
+      try {
+        const validationError = validateImage(response);
+        if (validationError) {
+          Alert.alert("Invalid Image", validationError);
+          return;
+        }
+
+        const asset = response.assets![0];
+
+        // Downscale at source via picker options, but also enforce logical max
+        // (If the picker already constrained, these values will be within bounds)
+        const dims = await ensureDimensions(
+          asset.uri!,
+          asset.width,
+          asset.height,
+        );
+
+        const imageData: ImageData = {
+          uri: asset.uri!,
+          type:
+            asset.type ?? getMimeFromFilename(asset.fileName) ?? "image/jpeg",
+          fileName: asset.fileName || `image_${Date.now()}.jpg`,
+          fileSize: asset.fileSize || 0,
+          width: Math.min(dims.width || maxDimension, maxDimension),
+          height: Math.min(dims.height || maxDimension, maxDimension),
+        };
+
+        onImageSelected(imageData);
+      } catch (error) {
+        console.error("processImage error", error);
+        Alert.alert("Error", "Failed to process the selected image.");
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [validateImage, ensureDimensions, onImageSelected, maxDimension],
+  );
+
+  /** ---------------- Launchers ---------------- */
+  const handleCameraLaunch = useCallback(async () => {
+    const granted = await requestCameraPermission();
+    if (!granted) {
+      Alert.alert(
+        "Permission Required",
+        "Camera permission is needed to take a photo.",
+      );
+      return;
     }
-  }, [validateImage, onImageSelected]);
 
-  const handleCameraLaunch = useCallback(() => {
     const options: CameraOptions = {
-      mediaType: 'photo' as MediaType,
-      quality: compressionQuality,
-      maxWidth: 1024,
-      maxHeight: 1024,
+      mediaType: "photo" as MediaType,
+      maxWidth: maxDimension,
+      maxHeight: maxDimension,
       includeBase64: false,
+      saveToPhotos: false,
     };
 
-    launchCamera(options, (response) => {
-      setIsModalVisible(false);
-      
-      if (response.didCancel) {
-        return;
-      }
-      
-      if (response.errorCode) {
-        let errorMessage = 'Camera error occurred';
-        switch (response.errorCode) {
-          case 'camera_unavailable':
-            errorMessage = 'Camera is not available on this device';
-            break;
-          case 'permission':
-            errorMessage = 'Camera permission is required to take photos';
-            break;
-          default:
-            errorMessage = response.errorMessage || errorMessage;
+    setIsModalVisible(false);
+
+    try {
+      launchCamera(options, (response) => {
+        if (response.didCancel) return;
+
+        if (response.errorCode) {
+          const map: Record<string, string> = {
+            camera_unavailable: "Camera is not available on this device.",
+            permission: "Camera permission was denied.",
+            others: response.errorMessage || "Unknown camera error occurred.",
+          };
+          Alert.alert("Camera Error", map[response.errorCode] || map.others);
+          return;
         }
-        Alert.alert('Camera Error', errorMessage);
-        return;
-      }
+        processImage(response);
+      });
+    } catch (e) {
+      Alert.alert(
+        "Camera Error",
+        "An unexpected error occurred while opening the camera.",
+      );
+    }
+  }, [compressionQuality, maxDimension, processImage, requestCameraPermission]);
 
-      processImage(response);
-    });
-  }, [compressionQuality, processImage]);
+  const handleGalleryLaunch = useCallback(async () => {
+    const granted = await requestGalleryPermission();
+    if (!granted) {
+      Alert.alert(
+        "Permission Required",
+        "Photos permission is needed to pick an image.",
+      );
+      return;
+    }
 
-  const handleGalleryLaunch = useCallback(() => {
     const options: ImageLibraryOptions = {
-      mediaType: 'photo' as MediaType,
-      quality: compressionQuality,
-      maxWidth: 1024,
-      maxHeight: 1024,
+      mediaType: "photo" as MediaType,
+      maxWidth: maxDimension,
+      maxHeight: maxDimension,
       includeBase64: false,
       selectionLimit: 1,
     };
 
-    launchImageLibrary(options, (response) => {
-      setIsModalVisible(false);
-      
-      if (response.didCancel) {
-        return;
-      }
-      
-      if (response.errorCode) {
-        let errorMessage = 'Gallery error occurred';
-        switch (response.errorCode) {
-          case 'permission':
-            errorMessage = 'Gallery permission is required to select photos';
-            break;
-          default:
-            errorMessage = response.errorMessage || errorMessage;
+    setIsModalVisible(false);
+
+    try {
+      launchImageLibrary(options, (response) => {
+        if (response.didCancel) return;
+
+        if (response.errorCode) {
+          const map: Record<string, string> = {
+            permission: "Photos permission was denied.",
+            others: response.errorMessage || "Unknown gallery error occurred.",
+          };
+          Alert.alert("Gallery Error", map[response.errorCode] || map.others);
+          return;
         }
-        Alert.alert('Gallery Error', errorMessage);
-        return;
-      }
+        processImage(response);
+      });
+    } catch (e) {
+      Alert.alert(
+        "Gallery Error",
+        "An unexpected error occurred while opening the gallery.",
+      );
+    }
+  }, [
+    compressionQuality,
+    maxDimension,
+    processImage,
+    requestGalleryPermission,
+  ]);
 
-      processImage(response);
-    });
-  }, [compressionQuality, processImage]);
-
-  const handleRemoveImage = useCallback(() => {
-    Alert.alert(
-      'Remove Image',
-      'Are you sure you want to remove the selected image?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Remove',
-          style: 'destructive',
-          onPress: () => onImageSelected(null),
-        },
-      ]
-    );
-  }, [onImageSelected]);
-
+  /** ---------------- UI Animations ---------------- */
   const handlePressIn = useCallback(() => {
-    scale.value = withSpring(animations.buttonPress.scale.pressed, springs.snappy);
+    scale.value = withSpring(
+      animations.buttonPress.scale.pressed,
+      springs.snappy,
+    );
     runOnJS(Vibration.vibrate)(50);
   }, [scale]);
 
   const handlePressOut = useCallback(() => {
-    scale.value = withSpring(animations.buttonPress.scale.released, springs.snappy);
+    scale.value = withSpring(
+      animations.buttonPress.scale.released,
+      springs.snappy,
+    );
   }, [scale]);
 
-  const animatedStyle = useAnimatedStyle(() => {
-    return {
-      transform: [{ scale: scale.value }],
-      opacity: withTiming(opacity.value, {
-        duration: animations.fade.duration,
-      }),
-    };
-  });
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+    opacity: withTiming(opacity.value, { duration: animations.fade.duration }),
+  }));
 
+  /** ---------------- Aspect Ratio + Sizing ---------------- */
   const getImageAspectRatio = useCallback(() => {
-    if (!selectedImage || !selectedImage.width || !selectedImage.height) {
+    if (!selectedImage || !selectedImage.width || !selectedImage.height)
       return 1;
-    }
     return selectedImage.width / selectedImage.height;
   }, [selectedImage]);
 
   const getImageDimensions = useCallback(() => {
-    const maxWidth = screenWidth - (theme.spacing.lg * 2);
+    const maxWidth = screenWidth - theme.spacing.lg * 2;
     const maxHeight = 300;
     const aspectRatio = getImageAspectRatio();
-    
+
     let width = maxWidth;
     let height = width / aspectRatio;
-    
+
     if (height > maxHeight) {
       height = maxHeight;
       width = height * aspectRatio;
     }
-    
+
     return { width, height };
   }, [getImageAspectRatio]);
+
+  /** ---------------- Render ---------------- */
+  const handleRemoveImage = useCallback(() => {
+    Alert.alert(
+      "Remove Image",
+      "Are you sure you want to remove the selected image?",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Remove",
+          style: "destructive",
+          onPress: () => onImageSelected(null),
+        },
+      ],
+    );
+  }, [onImageSelected]);
 
   return (
     <View style={styles.container} testID={testID}>
@@ -258,11 +384,13 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
             testID={`${testID}-preview`}
           />
           <View style={styles.imageInfo}>
-            <Text style={styles.imageInfoText}>
+            <Text style={styles.imageInfoText} numberOfLines={1}>
               {selectedImage.fileName}
             </Text>
             <Text style={styles.imageInfoSubtext}>
-              {(selectedImage.fileSize / 1024).toFixed(1)} KB
+              {selectedImage.fileSize
+                ? `${(selectedImage.fileSize / 1024).toFixed(1)} KB`
+                : "Size unknown"}
             </Text>
           </View>
           <View style={styles.imageActions}>
@@ -293,7 +421,7 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
         >
           <Text style={styles.uploadIcon}>📷</Text>
           <Text style={styles.uploadTitle}>
-            {isLoading ? 'Processing...' : 'Upload Image'}
+            {isLoading ? "Processing..." : "Upload Image"}
           </Text>
           <Text style={styles.uploadSubtitle}>
             Tap to select from camera or gallery
@@ -307,6 +435,9 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
         animationType="fade"
         onRequestClose={() => setIsModalVisible(false)}
         testID={`${testID}-modal`}
+        statusBarTranslucent
+        presentationStyle="overFullScreen"
+        hardwareAccelerated
       >
         <View style={styles.modalOverlay}>
           <Card style={styles.modalContent}>
@@ -314,7 +445,7 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
             <Text style={styles.modalSubtitle}>
               Choose how you'd like to add an image
             </Text>
-            
+
             <View style={styles.modalActions}>
               <Button
                 title="📷 Camera"
@@ -346,52 +477,40 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
 };
 
 const styles = StyleSheet.create({
-  container: {
-    width: '100%',
-  },
+  container: { width: "100%" },
   uploadArea: {
     backgroundColor: theme.colors.surface,
     borderWidth: 2,
     borderColor: theme.colors.border,
-    borderStyle: 'dashed',
+    borderStyle: "dashed",
     borderRadius: theme.borderRadius.lg,
     padding: theme.spacing.xl,
-    alignItems: 'center',
-    justifyContent: 'center',
+    alignItems: "center",
+    justifyContent: "center",
     minHeight: 200,
   },
-  uploadIcon: {
-    fontSize: 48,
-    marginBottom: theme.spacing.md,
-  },
+  uploadIcon: { fontSize: 48, marginBottom: theme.spacing.md },
   uploadTitle: {
     fontSize: theme.fontSize.lg,
     fontWeight: theme.fontWeight.semibold,
     color: theme.colors.text,
     marginBottom: theme.spacing.sm,
-    textAlign: 'center',
+    textAlign: "center",
   },
   uploadSubtitle: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.textSecondary,
-    textAlign: 'center',
+    textAlign: "center",
   },
-  imageContainer: {
-    padding: theme.spacing.md,
-  },
-  selectedImage: {
-    borderRadius: theme.borderRadius.md,
-    alignSelf: 'center',
-  },
-  imageInfo: {
-    marginTop: theme.spacing.md,
-    alignItems: 'center',
-  },
+  imageContainer: { padding: theme.spacing.md },
+  selectedImage: { borderRadius: theme.borderRadius.md, alignSelf: "center" },
+  imageInfo: { marginTop: theme.spacing.md, alignItems: "center" },
   imageInfoText: {
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.text,
-    textAlign: 'center',
+    textAlign: "center",
+    maxWidth: "100%",
   },
   imageInfoSubtext: {
     fontSize: theme.fontSize.sm,
@@ -399,37 +518,31 @@ const styles = StyleSheet.create({
     marginTop: theme.spacing.xs,
   },
   imageActions: {
-    flexDirection: 'row',
-    justifyContent: 'space-around',
+    flexDirection: "row",
+    justifyContent: "space-around",
     marginTop: theme.spacing.lg,
     gap: theme.spacing.md,
   },
   modalOverlay: {
     flex: 1,
-    backgroundColor: theme.colors.backdrop,
-    justifyContent: 'center',
-    alignItems: 'center',
+    backgroundColor: theme.colors.overlay,
+    justifyContent: "center",
+    alignItems: "center",
     padding: theme.spacing.lg,
   },
-  modalContent: {
-    width: '100%',
-    maxWidth: 400,
-    padding: theme.spacing.xl,
-  },
+  modalContent: { width: "100%", maxWidth: 400, padding: theme.spacing.xl },
   modalTitle: {
-    fontSize: theme.fontSize['2xl'],
+    fontSize: theme.fontSize["2xl"],
     fontWeight: theme.fontWeight.bold,
     color: theme.colors.text,
-    textAlign: 'center',
+    textAlign: "center",
     marginBottom: theme.spacing.sm,
   },
   modalSubtitle: {
     fontSize: theme.fontSize.base,
     color: theme.colors.textSecondary,
-    textAlign: 'center',
+    textAlign: "center",
     marginBottom: theme.spacing.xl,
   },
-  modalActions: {
-    gap: theme.spacing.md,
-  },
+  modalActions: { gap: theme.spacing.md },
 });

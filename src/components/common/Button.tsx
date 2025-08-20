@@ -57,10 +57,12 @@ export const Button: React.FC<ButtonProps> = ({
     if (hapticFeedback && !isDisabled) {
       runOnJS(Vibration.vibrate)(50);
     }
+    opacity.value = withTiming(0.85, { duration: 90 });
   };
 
   const handlePressOut = () => {
     scale.value = withSpring(animations.buttonPress.scale.released, springs.snappy);
+    opacity.value = withTiming(1, { duration: 120 });
   };
 
   const handlePress = () => {
