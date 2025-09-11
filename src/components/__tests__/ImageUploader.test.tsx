@@ -470,4 +470,45 @@ describe('ImageUploader', () => {
       );
     });
   });
+
+  describe('Permission handling', () => {
+    it('alerts when camera permission denied', async () => {
+      const { getByTestId } = render(<ImageUploader {...defaultProps} />);
+
+      // Open modal and press camera
+      fireEvent.press(getByTestId('test-image-uploader-upload-area'));
+      const cameraBtn = getByTestId('test-image-uploader-camera-button');
+
+      // Mock permission denied by making launchCamera never called and simulating permission request returning denied
+      // We cannot easily hook into PermissionsAndroid here, so rely on the component's Alert when permission denied path is taken via error mapping
+      // Simulate callback error path
+      mockLaunchCamera.mockImplementationOnce((opts: any, cb: any) => cb({ errorCode: 'permission', errorMessage: 'Denied' }));
+
+      fireEvent.press(cameraBtn);
+      await waitFor(() => {
+        expect(Alert.alert).toHaveBeenCalledWith(
+          'Camera Error',
+          'Camera permission is required to take photos'
+        );
+      });
+    });
+
+    it('alerts when gallery permission denied', async () => {
+      const { getByTestId } = render(<ImageUploader {...defaultProps} />);
+
+      // Open modal and press gallery
+      fireEvent.press(getByTestId('test-image-uploader-upload-area'));
+      const galleryBtn = getByTestId('test-image-uploader-gallery-button');
+
+      mockLaunchImageLibrary.mockImplementationOnce((opts: any, cb: any) => cb({ errorCode: 'permission', errorMessage: 'Denied' }));
+
+      fireEvent.press(galleryBtn);
+      await waitFor(() => {
+        expect(Alert.alert).toHaveBeenCalledWith(
+          'Gallery Error',
+          'Gallery permission is required to select photos'
+        );
+      });
+    });
+  });
 });

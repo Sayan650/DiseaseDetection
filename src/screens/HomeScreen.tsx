@@ -10,40 +10,78 @@ export default function HomeScreen({ navigation }: any) {
   const [image, setImage] = useState<PickerImageData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
 
   const canSubmit = useMemo(() => !!image && !loading, [image, loading]);
+
+  const parseApiError = (e: any): { code?: string; message: string } => {
+    try {
+      const parsed = JSON.parse(e?.message ?? "{}");
+      return { code: parsed?.code, message: parsed?.message || "Failed to upload image." };
+    } catch {
+      return { message: "Failed to upload image." };
+    }
+  };
+
+  const retryable = (code?: string) => code === 'NETWORK_ERROR' || code === 'SERVER_ERROR' || code === 'RATE_LIMIT';
 
   const handleSubmit = useCallback(async () => {
     if (!image) return;
     setLoading(true);
     Vibration.vibrate(50);
     setError(null);
-    try {
-      const result = await mockApiService.detectDisease({
-        uri: image.uri,
-        type: image.type,
-        fileName: image.fileName,
-        fileSize: image.fileSize,
-        width: image.width,
-        height: image.height,
-      });
 
-      navigation.navigate("Result", {
-        disease: result.disease,
-        confidence: result.confidence,
-        image: image.uri,
-      });
-    } catch (e: any) {
-      let message = "Failed to upload image.";
+    let attempts = 0;
+    let lastErr: any = null;
+
+    while (attempts < 3) {
       try {
-        const parsed = JSON.parse(e?.message ?? "{}");
-        message = parsed?.message || message;
-      } catch {}
-      setError(message);
-      Alert.alert("Upload Error", message);
-    } finally {
-      setLoading(false);
+        const result = await mockApiService.detectDisease({
+          uri: image.uri,
+          type: image.type,
+          fileName: image.fileName,
+          fileSize: image.fileSize,
+          width: image.width,
+          height: image.height,
+        });
+
+        navigation.navigate("Result", {
+          disease: result.disease,
+          confidence: result.confidence,
+          image: image.uri,
+        });
+        setRetryCount(0);
+        return;
+      } catch (e: any) {
+        const { code, message } = parseApiError(e);
+        lastErr = { code, message };
+        if (retryable(code) && attempts < 2) {
+          // Exponential backoff: 500ms, 1000ms
+          const delay = 500 * Math.pow(2, attempts);
+          await new Promise((r) => setTimeout(r, delay));
+          attempts += 1;
+          continue;
+        } else {
+          break;
+        }
+      }
     }
+
+    const finalMessage = lastErr?.message || "Failed to upload image.";
+    setError(finalMessage);
+    Alert.alert("Upload Error", finalMessage, [
+      retryable(lastErr?.code)
+        ? {
+            text: "Retry",
+            onPress: () => {
+              setRetryCount((c) => c + 1);
+              // re-run
+              handleSubmit();
+            },
+          }
+        : { text: "OK" },
+    ]);
+    setLoading(false);
   }, [image, navigation]);
 
   return (

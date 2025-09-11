@@ -93,8 +93,18 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
           buttonNegative: "Cancel",
         },
       );
+      if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
+        Alert.alert(
+          "Permission Required",
+          "Camera permission was denied. You can enable it from Settings.",
+        );
+      }
       return granted === PermissionsAndroid.RESULTS.GRANTED;
     } catch {
+      Alert.alert(
+        "Permission Error",
+        "Unable to request camera permission. Please try again.",
+      );
       return false;
     }
   }, []);
@@ -102,7 +112,6 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
   const requestGalleryPermission = useCallback(async (): Promise<boolean> => {
     if (Platform.OS !== "android") return true;
 
-    // Android 13+ uses READ_MEDIA_IMAGES instead of READ_EXTERNAL_STORAGE
     const permission =
       (PermissionsAndroid as any).PERMISSIONS.READ_MEDIA_IMAGES ??
       PermissionsAndroid.PERMISSIONS.READ_EXTERNAL_STORAGE;
@@ -114,8 +123,18 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
         buttonPositive: "OK",
         buttonNegative: "Cancel",
       });
+      if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
+        Alert.alert(
+          "Permission Required",
+          "Photos permission was denied. You can enable it from Settings.",
+        );
+      }
       return granted === PermissionsAndroid.RESULTS.GRANTED;
     } catch {
+      Alert.alert(
+        "Permission Error",
+        "Unable to request photos permission. Please try again.",
+      );
       return false;
     }
   }, []);
@@ -142,23 +161,23 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
   const validateImage = useCallback(
     (response: ImagePickerResponse): string | null => {
       if (!response.assets || response.assets.length === 0) {
-        return "No image selected.";
+        return "No image selected";
       }
       const asset = response.assets[0];
 
       if (!asset.uri) {
-        return "Invalid image file.";
+        return "Invalid image file";
       }
 
       const size = asset.fileSize ?? 0;
       if (size && size > maxFileSize) {
         const maxSizeMB = (maxFileSize / (1024 * 1024)).toFixed(1);
-        return `Image size must be less than ${maxSizeMB} MB.`;
+        return `Image size must be less than ${maxSizeMB}MB`;
       }
 
       const mime = asset.type ?? getMimeFromFilename(asset.fileName);
       if (mime && !allowedTypes.includes(mime)) {
-        return `Unsupported file type. Allowed: ${allowedTypes.join(", ")}`;
+        return `Only ${allowedTypes.join(", ")} files are supported`;
       }
 
       return null;
@@ -225,13 +244,7 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
   /** ---------------- Launchers ---------------- */
   const handleCameraLaunch = useCallback(async () => {
     const granted = await requestCameraPermission();
-    if (!granted) {
-      Alert.alert(
-        "Permission Required",
-        "Camera permission is needed to take a photo.",
-      );
-      return;
-    }
+    if (!granted) return;
 
     const options: CameraOptions = {
       mediaType: "photo" as MediaType,
@@ -249,9 +262,9 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
 
         if (response.errorCode) {
           const map: Record<string, string> = {
-            camera_unavailable: "Camera is not available on this device.",
-            permission: "Camera permission was denied.",
-            others: response.errorMessage || "Unknown camera error occurred.",
+            camera_unavailable: "Camera is not available on this device",
+            permission: "Camera permission is required to take photos",
+            others: response.errorMessage || "Camera error occurred",
           };
           Alert.alert("Camera Error", map[response.errorCode] || map.others);
           return;
@@ -259,22 +272,13 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
         processImage(response);
       });
     } catch (e) {
-      Alert.alert(
-        "Camera Error",
-        "An unexpected error occurred while opening the camera.",
-      );
+      Alert.alert("Camera Error", "An unexpected error occurred while opening the camera");
     }
-  }, [compressionQuality, maxDimension, processImage, requestCameraPermission]);
+  }, [maxDimension, processImage, requestCameraPermission]);
 
   const handleGalleryLaunch = useCallback(async () => {
     const granted = await requestGalleryPermission();
-    if (!granted) {
-      Alert.alert(
-        "Permission Required",
-        "Photos permission is needed to pick an image.",
-      );
-      return;
-    }
+    if (!granted) return;
 
     const options: ImageLibraryOptions = {
       mediaType: "photo" as MediaType,
@@ -292,8 +296,8 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
 
         if (response.errorCode) {
           const map: Record<string, string> = {
-            permission: "Photos permission was denied.",
-            others: response.errorMessage || "Unknown gallery error occurred.",
+            permission: "Gallery permission is required to select photos",
+            others: response.errorMessage || "Gallery error occurred",
           };
           Alert.alert("Gallery Error", map[response.errorCode] || map.others);
           return;
@@ -301,17 +305,9 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
         processImage(response);
       });
     } catch (e) {
-      Alert.alert(
-        "Gallery Error",
-        "An unexpected error occurred while opening the gallery.",
-      );
+      Alert.alert("Gallery Error", "An unexpected error occurred while opening the gallery");
     }
-  }, [
-    compressionQuality,
-    maxDimension,
-    processImage,
-    requestGalleryPermission,
-  ]);
+  }, [maxDimension, processImage, requestGalleryPermission]);
 
   /** ---------------- UI Animations ---------------- */
   const handlePressIn = useCallback(() => {

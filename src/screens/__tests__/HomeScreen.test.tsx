@@ -1,8 +1,8 @@
 import React from 'react';
-import { render, fireEvent, waitFor } from '@testing-library/react-native';
+import { render, fireEvent, waitFor, act } from '@testing-library/react-native';
+import { Alert } from 'react-native';
 import HomeScreen from '../HomeScreen';
 import { mockApiService } from '../../services/mockApi';
-import { ImageUploader } from '../../components/ImageUploader';
 
 jest.mock('../../services/mockApi', () => {
   const original = jest.requireActual('../../services/mockApi');
@@ -40,11 +40,6 @@ jest.mock('../../components/ImageUploader', () => {
             })
           }
           testID="mock-select"
-        />
-        <Button
-          title="Mock Clear"
-          onPress={() => onImageSelected(null)}
-          testID="mock-clear"
         />
       </View>
     ),
@@ -127,5 +122,106 @@ describe('HomeScreen', () => {
     fireEvent.press(getByTestId('mock-clear'));
     const submit = getByTestId('home-submit');
     expect(submit.props.disabled).toBe(true);
+  });
+});
+
+describe('HomeScreen - Error handling and retry', () => {
+  const setup = () => {
+    const navigation = { navigate: jest.fn() } as any;
+    const utils = render(<HomeScreen navigation={navigation} />);
+    return { ...utils, navigation };
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.useRealTimers();
+  });
+
+  it('shows retry button in alert for retryable errors', async () => {
+    jest.spyOn(Alert, 'alert').mockImplementation(jest.fn());
+    (mockApiService.detectDisease as jest.Mock)
+      .mockRejectedValueOnce(new Error(JSON.stringify({ code: 'NETWORK_ERROR', message: 'Network connection failed' })))
+      .mockRejectedValueOnce(new Error(JSON.stringify({ code: 'NETWORK_ERROR', message: 'Network connection failed' })))
+      .mockRejectedValueOnce(new Error(JSON.stringify({ code: 'NETWORK_ERROR', message: 'Network connection failed' })));
+
+    const { getByTestId, findByTestId } = setup();
+    fireEvent.press(getByTestId('mock-select'));
+    fireEvent.press(getByTestId('home-submit'));
+
+    // Wait until error is shown after retries
+    const errorText = await findByTestId('home-error');
+    expect(errorText.props.children).toBe('Network connection failed');
+
+    expect(Alert.alert).toHaveBeenCalled();
+    const alertArgs = (Alert.alert as jest.Mock).mock.calls[0];
+    const buttons = alertArgs[2] || [];
+    expect(buttons.find((b: any) => b.text === 'Retry')).toBeTruthy();
+  });
+
+  it('does not show retry for non-retryable errors', async () => {
+    jest.spyOn(Alert, 'alert').mockImplementation(jest.fn());
+    (mockApiService.detectDisease as jest.Mock)
+      .mockRejectedValueOnce(new Error(JSON.stringify({ code: 'INVALID_IMAGE', message: 'Invalid image format' })));
+
+    const { getByTestId, findByTestId } = setup();
+    fireEvent.press(getByTestId('mock-select'));
+    fireEvent.press(getByTestId('home-submit'));
+
+    const errorText = await findByTestId('home-error');
+    expect(errorText.props.children).toBe('Invalid image format');
+
+    const alertArgs = (Alert.alert as jest.Mock).mock.calls[0];
+    const buttons = alertArgs[2] || [];
+    expect(buttons.find((b: any) => b.text === 'Retry')).toBeFalsy();
+  });
+
+  it('invokes submit again when pressing Retry', async () => {
+    jest.spyOn(Alert, 'alert').mockImplementation(jest.fn());
+    (mockApiService.detectDisease as jest.Mock)
+      .mockRejectedValueOnce(new Error(JSON.stringify({ code: 'NETWORK_ERROR', message: 'Network connection failed' })))
+      .mockRejectedValueOnce(new Error(JSON.stringify({ code: 'NETWORK_ERROR', message: 'Network connection failed' })))
+      .mockRejectedValueOnce(new Error(JSON.stringify({ code: 'NETWORK_ERROR', message: 'Network connection failed' })))
+      .mockResolvedValueOnce({ disease: 'X', confidence: 0.5, timestamp: new Date().toISOString() });
+
+    const { getByTestId } = setup();
+    fireEvent.press(getByTestId('mock-select'));
+    fireEvent.press(getByTestId('home-submit'));
+
+    // Simulate tapping Retry on Alert
+    await waitFor(() => expect(Alert.alert).toHaveBeenCalled());
+    const alertArgs = (Alert.alert as jest.Mock).mock.calls[0];
+    const buttons = alertArgs[2] || [];
+    const retryBtn = buttons.find((b: any) => b.text === 'Retry');
+    expect(retryBtn).toBeTruthy();
+
+    act(() => {
+      retryBtn.onPress();
+    });
+
+    // After pressing Retry, detectDisease should be called again
+    await waitFor(() => expect((mockApiService.detectDisease as jest.Mock).mock.calls.length).toBeGreaterThanOrEqual(4));
+  });
+
+  it('attempts up to 3 times automatically on network errors', async () => {
+    jest.useFakeTimers();
+    (mockApiService.detectDisease as jest.Mock)
+      .mockRejectedValueOnce(new Error(JSON.stringify({ code: 'NETWORK_ERROR', message: 'Network connection failed' })))
+      .mockRejectedValueOnce(new Error(JSON.stringify({ code: 'NETWORK_ERROR', message: 'Network connection failed' })))
+      .mockRejectedValueOnce(new Error(JSON.stringify({ code: 'NETWORK_ERROR', message: 'Network connection failed' })));
+
+    const { getByTestId, findByTestId } = setup();
+    fireEvent.press(getByTestId('mock-select'));
+    fireEvent.press(getByTestId('home-submit'));
+
+    // Advance timers for backoff (500ms + 1000ms)
+    act(() => {
+      jest.advanceTimersByTime(1600);
+    });
+
+    const errorText = await findByTestId('home-error');
+    expect(errorText).toBeTruthy();
+    expect((mockApiService.detectDisease as jest.Mock).mock.calls.length).toBe(3);
+
+    jest.useRealTimers();
   });
 });
